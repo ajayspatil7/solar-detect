@@ -78,14 +78,17 @@ def discover(host_ip: str | None = None, remembered: str = "") -> str | None:
     full /24 with a longer timeout for cameras on a weak link. Windows
     tolerates large connection fan-outs poorly, so worker counts stay modest.
     """
-    if remembered and probe(remembered, 3.0):
+    if remembered and probe(remembered, STATUS_TIMEOUT_S):
         return remembered
     host_ip = host_ip or lan_address()
     if not host_ip:
         return None
     prefix = ".".join(host_ip.split(".")[:3])
     if host_ip.startswith("172.20.10."):
-        passes = [([f"{prefix}.{n}" for n in range(1, 15)], 2.0, 14)]
+        # Only fourteen addresses, so a slow second pass costs little. This
+        # board often needs more than two seconds to answer even /health.
+        hotspot = [f"{prefix}.{n}" for n in range(1, 15)]
+        passes = [(hotspot, 3.0, 14), (hotspot, 8.0, 14)]
     else:
         near = [f"{prefix}.{n}" for n in range(1, 26)]
         full = [str(a) for a in ipaddress.ip_network(f"{host_ip}/24", strict=False).hosts()]

@@ -456,3 +456,17 @@ def test_recent_contact_skips_the_extra_check_before_a_request(monkeypatch):
     before = link.calls
     assert camera_module.address() == "172.20.10.4"
     assert link.calls == before
+
+
+def test_hotspot_search_waits_for_a_slow_camera(monkeypatch):
+    """The camera on an iPhone hotspot can take several seconds to answer."""
+    from backend import camera as cam
+    asked = []
+
+    def slow_probe(address, timeout=2.5):
+        asked.append((address, timeout))
+        return {"firmware": "x", "capture_width": 1600} if address == "172.20.10.2" and timeout >= 5 else None
+
+    monkeypatch.setattr(cam, "probe", slow_probe)
+    assert cam.discover("172.20.10.3") == "172.20.10.2"
+    assert max(timeout for _, timeout in asked) >= 8.0
