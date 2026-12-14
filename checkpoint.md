@@ -1304,6 +1304,13 @@ makes the power-on order irrelevant. Until it is flashed, a camera started
 before the hotspot falls into SETUP and the launcher's automatic hand-over
 recovers it.
 
+Same day, on the client laptop: the camera showed READY at 172.20.10.2 on
+Krutika's hotspot, the laptop was on the hotspot, yet the launcher did not
+find it. Likely cause: the hotspot sweep probed the 14 addresses once at
+2 s, and this board often needs longer (the status check already needed
+6 s). `discover` now sweeps the hotspot at 3 s then 8 s, and probes the
+remembered address at 6 s (commit c411a3a). Not yet confirmed on site.
+
 ## Future phases
 
 - **Phase 4:** Revoke the exposed no-credit test key if not already done, run a
