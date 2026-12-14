@@ -114,6 +114,7 @@ def find_camera(host_ip: str | None, remembered: str = "") -> str | None:
 HOTSPOT_WORDS = ("iphone", "android", "galaxy", "pixel", "hotspot", "redmi",
                  "oneplus", "vivo", "oppo", "realme", "moto", "nokia")
 MAX_NETWORK_TRIES = 4
+BOOT_GRACE_S = 45  # a camera plugged in with the launcher needs ~30 s to join Wi-Fi
 LOOK_MINUTES = 4
 
 
@@ -185,7 +186,12 @@ def search_saved_networks(wifi, remembered: str = "", find=None) -> str | None:
         if camera:
             return camera
     if original:
-        wifi.connect(original, None, interface, 20)  # leave the laptop as we found it
+        # Leave the laptop as we found it. A phone can briefly hide its
+        # hotspot, so one failed attempt is not the end of it.
+        for _ in range(3):
+            if wifi.connect(original, None, interface, 20):
+                break
+            time.sleep(3)
     return None
 
 
@@ -249,6 +255,24 @@ def keep_looking(wifi, minutes: float = LOOK_MINUTES) -> str | None:
     return None
 
 
+def on_phone_hotspot(ssid: str | None, host_ip: str | None) -> bool:
+    """A laptop on a phone hotspot is where the camera should be: never move
+    it off, because an iPhone may not let it back on."""
+    if host_ip and host_ip.startswith("172.20.10."):
+        return True
+    return bool(ssid) and any(w in ssid.lower() for w in HOTSPOT_WORDS)
+
+
+def look_here(seconds: float, remembered: str = "") -> str | None:
+    """Keep looking on the current network, for a camera still starting up."""
+    deadline = time.time() + seconds
+    while True:
+        camera = find_camera(lan_address(), remembered)
+        if camera or time.time() >= deadline:
+            return camera
+        time.sleep(3)
+
+
 def locate_camera(remembered_ip: str, remembered_wifi: str) -> str | None:
     """Every way of reaching the camera, quickest first, with no questions."""
     wifi = windows_wifi()
@@ -265,6 +289,12 @@ def locate_camera(remembered_ip: str, remembered_wifi: str) -> str | None:
                     return camera
         except Exception:
             pass
+    if host_ip:
+        print("  No answer yet. Giving the camera time to finish starting up...")
+        camera = look_here(BOOT_GRACE_S, remembered_ip)
+        if camera:
+            return camera
+    if wifi and not on_phone_hotspot(current_ssid(wifi), lan_address()):
         camera = search_saved_networks(wifi, remembered_wifi)
         if camera:
             return camera

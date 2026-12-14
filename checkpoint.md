@@ -1311,6 +1311,17 @@ find it. Likely cause: the hotspot sweep probed the 14 addresses once at
 6 s). `discover` now sweeps the hotspot at 3 s then 8 s, and probes the
 remembered address at 6 s (commit c411a3a). Not yet confirmed on site.
 
+Follow-up the same day: after the update the launcher stranded the laptop on
+the home Wi-Fi (192.168.1.9) while the camera was READY on the hotspot at
+172.20.10.2. Checked from the Mac on the hotspot: the camera answered
+/health in 0.05-0.4 s with 45 s uptime, so it had just started. The
+launcher's first look ran before the camera had joined, so it switched the
+laptop to its other saved network and could not get back onto the iPhone
+hotspot. Fixed: it now waits up to 45 s (`BOOT_GRACE_S`) on the current
+network before trying others; never moves a laptop that is on a phone hotspot
+(172.20.10.x or a hotspot-looking name); and retries the way back three
+times. Suite: 62.
+
 ## Future phases
 
 - **Phase 4:** Revoke the exposed no-credit test key if not already done, run a

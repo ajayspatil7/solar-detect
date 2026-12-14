@@ -80,3 +80,41 @@ def test_search_with_nothing_to_try_changes_nothing():
     wifi = FakeWifi(saved=("Office",))
     assert launcher.search_saved_networks(wifi, find=lambda _: "x") is None
     assert wifi.joined == []
+
+
+def locate_with(monkeypatch, wifi, address):
+    """Run locate_camera with no camera anywhere and no waiting."""
+    monkeypatch.setattr(launcher, "windows_wifi", lambda: wifi)
+    monkeypatch.setattr(launcher, "lan_address", lambda: address)
+    monkeypatch.setattr(launcher, "find_camera", lambda host, remembered="": None)
+    monkeypatch.setattr(launcher, "wait_for_address", lambda before, seconds=12: address)
+    monkeypatch.setattr(launcher, "keep_looking", lambda wifi: None)
+    monkeypatch.setattr(launcher, "BOOT_GRACE_S", 0)
+    wifi.setup_network_visible = lambda seconds: False
+    return launcher.locate_camera("", "")
+
+
+def test_a_laptop_on_a_phone_hotspot_is_never_moved_off_it(monkeypatch):
+    wifi = FakeWifi(current=HOTSPOT)
+    assert locate_with(monkeypatch, wifi, "172.20.10.3") is None
+    assert wifi.joined == []
+
+
+def test_a_laptop_on_other_wifi_tries_the_saved_networks(monkeypatch):
+    wifi = FakeWifi()
+    locate_with(monkeypatch, wifi, "10.0.0.5")
+    assert wifi.joined[0] == (HOTSPOT, None)
+
+
+def test_getting_back_to_the_original_network_is_retried(monkeypatch):
+    monkeypatch.setattr(launcher.time, "sleep", lambda s: None)
+    wifi = FakeWifi()
+    attempts = []
+
+    def flaky_connect(ssid, password, interface="Wi-Fi", seconds=30):
+        attempts.append(ssid)
+        return ssid != "Office" or attempts.count("Office") >= 2
+
+    wifi.connect = flaky_connect
+    launcher.search_saved_networks(wifi, find=lambda _: None)
+    assert attempts.count("Office") == 2
