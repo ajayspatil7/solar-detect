@@ -1278,6 +1278,32 @@ the existing camera search and hand-over run on that network. New in
 4 more in `test_wifi_windows.py`; full suite 58. **Not yet run on Windows** —
 `netsh` output was modelled on its documented English format.
 
+2026-12-12: the client laptop ran the inspector on the home Wi-Fi and was
+driven from the Mac over the LAN (`http://<laptop>:8000`): camera found,
+inspection 000008 analysed in 8.6 s and saved to SD. The launcher's service
+listens on 0.0.0.0, so this works whenever Windows Firewall allows it.
+
+2026-12-14: **the Wi-Fi menu is gone; the launcher asks nothing.** The
+operator found the menu and hand-over steps too complicated. `locate_camera`
+now: (1) looks on the current network; (2) if the camera is in SETUP, hands
+it the laptop's Wi-Fi automatically, with no Enter prompt; (3) switches the
+laptop through its saved, 2.4 GHz-capable, non-enterprise Windows profiles
+(`networks_to_try`: the last camera network `CAMERA_WIFI` first, then names
+that look like phone hotspots, then signal; at most 4) and puts it back if
+none has the camera; (4) keeps looking for 4 minutes with a short checklist.
+`CAMERA_WIFI` is remembered in `.env.local` next to `CAMERA_IP`. No SSID or
+password is in the repository; passwords come from Windows' saved profiles.
+Tests: `tools/test_launcher.py` rewritten (8); suite 58.
+
+Firmware follow-up, written but **not compiled or flashed** (this Mac no
+longer has the Arduino toolchain, and the project `.venv` points at a
+removed Python 3.11): 3.3.3 keeps rescanning every 5 s, showing
+FINDING WIFI / TURN ON HOTSPOT, when it has saved networks but sees none,
+instead of dropping into SETUP. Three quick replugs still open SETUP. This
+makes the power-on order irrelevant. Until it is flashed, a camera started
+before the hotspot falls into SETUP and the launcher's automatic hand-over
+recovers it.
+
 ## Future phases
 
 - **Phase 4:** Revoke the exposed no-credit test key if not already done, run a

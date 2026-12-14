@@ -1,4 +1,4 @@
-"""The launcher's Wi-Fi menu, with the Windows Wi-Fi calls replaced."""
+"""The launcher's automatic camera search, with the Windows Wi-Fi calls replaced."""
 
 import sys
 from pathlib import Path
@@ -9,77 +9,74 @@ import launcher  # noqa: E402
 import wifi_windows  # noqa: E402
 
 N = wifi_windows.Network
+HOTSPOT = "Krutika’s iPhone 14"
 
 
 class FakeWifi:
-    def __init__(self, current="Home", networks=None, saved=("Home",), connects=True):
+    def __init__(self, current="Office", networks=None, saved=("Office", HOTSPOT, "Home"),
+                 connects=True):
         self.current = SimpleNamespace(ssid=current, interface="Wi-Fi") if current else None
         self.networks = networks if networks is not None else [
-            N("Home", "WPA2-Personal", 80, {1}),
-            N("Krutika’s iPhone 14", "WPA2-Personal", 95, {6}),
-            N("Office 5G", "WPA2-Personal", 60, {149}),
-            N("Cafe", "Open", 40, {11}),
+            N("Office", "WPA2-Personal", 90, {1}),
+            N("Home", "WPA2-Personal", 80, {6}),
+            N(HOTSPOT, "WPA2-Personal", 40, {11}),
+            N("Office 5G", "WPA2-Personal", 70, {149}),
+            N("Corp", "WPA2-Enterprise", 99, {1}),
         ]
-        self.saved, self.ok, self.joined = list(saved), connects, []
+        self.saved, self.ok, self.joined = list(saved) + ["Office 5G", "Corp"], connects, []
 
     def current_connection(self): return self.current
     def visible_networks(self): return self.networks
     def saved_profiles(self): return self.saved
     def connect(self, ssid, password, interface="Wi-Fi", seconds=30):
-        self.joined.append((ssid, password, interface))
+        self.joined.append((ssid, password))
+        if self.ok and self.current is not None:
+            self.current.ssid = ssid
         return self.ok
 
 
-def run(wifi, answer, secret="hunter2"):
-    asked = []
-    launcher.choose_wifi(wifi=wifi, ask=lambda _: answer, ask_secret=lambda _: asked.append(1) or secret)
-    return asked
+def order(wifi, remembered=""):
+    return launcher.networks_to_try(wifi.visible_networks(), wifi.saved_profiles(),
+                                    wifi.current.ssid if wifi.current else None, remembered)
 
 
-def test_enter_keeps_the_current_network():
+def test_phone_hotspots_are_tried_before_other_networks():
+    assert order(FakeWifi()) == [HOTSPOT, "Home"]
+
+
+def test_the_network_the_camera_was_last_on_goes_first():
+    assert order(FakeWifi(), remembered="Home") == ["Home", HOTSPOT]
+
+
+def test_networks_the_camera_cannot_join_are_skipped():
+    names = order(FakeWifi())
+    assert "Office 5G" not in names and "Corp" not in names and "Office" not in names
+
+
+def test_unsaved_networks_are_not_tried():
+    assert order(FakeWifi(saved=("Office",))) == []
+
+
+def test_a_hidden_iphone_hotspot_is_still_tried_when_remembered():
+    wifi = FakeWifi(networks=[N("Office", "WPA2-Personal", 90, {1})])
+    assert order(wifi, remembered=HOTSPOT) == [HOTSPOT]
+
+
+def test_search_stops_at_the_network_with_the_camera_and_uses_saved_passwords():
     wifi = FakeWifi()
-    run(wifi, "")
-    assert wifi.joined == []
+    camera = launcher.search_saved_networks(
+        wifi, find=lambda _: "172.20.10.2" if wifi.current.ssid == HOTSPOT else None)
+    assert camera == "172.20.10.2"
+    assert wifi.joined == [(HOTSPOT, None)]
 
 
-def test_choosing_a_known_network_uses_the_saved_password():
-    wifi = FakeWifi(saved=("Home", "Krutika’s iPhone 14"))
-    asked = run(wifi, "2")
-    assert wifi.joined == [("Krutika’s iPhone 14", None, "Wi-Fi")] and asked == []
-
-
-def test_choosing_a_new_network_asks_for_its_password():
+def test_search_puts_the_laptop_back_when_the_camera_is_nowhere():
     wifi = FakeWifi()
-    asked = run(wifi, "2")
-    assert wifi.joined == [("Krutika’s iPhone 14", "hunter2", "Wi-Fi")] and asked == [1]
+    assert launcher.search_saved_networks(wifi, find=lambda _: None) is None
+    assert wifi.joined == [(HOTSPOT, None), ("Home", None), ("Office", None)]
 
 
-def test_open_network_needs_no_password():
-    wifi = FakeWifi()
-    asked = run(wifi, "4")
-    assert wifi.joined == [("Cafe", "", "Wi-Fi")] and asked == []
-
-
-def test_5ghz_only_network_is_refused():
-    wifi = FakeWifi()
-    run(wifi, "3")
-    assert wifi.joined == []
-
-
-def test_choosing_the_current_network_changes_nothing():
-    wifi = FakeWifi()
-    run(wifi, "1")
-    assert wifi.joined == []
-
-
-def test_an_answer_not_in_the_list_keeps_the_current_network():
-    for answer in ("9", "x", "0"):
-        wifi = FakeWifi()
-        run(wifi, answer)
-        assert wifi.joined == []
-
-
-def test_no_visible_networks_does_not_ask():
-    wifi = FakeWifi(networks=[])
-    launcher.choose_wifi(wifi=wifi, ask=lambda _: (_ for _ in ()).throw(AssertionError("asked")))
+def test_search_with_nothing_to_try_changes_nothing():
+    wifi = FakeWifi(saved=("Office",))
+    assert launcher.search_saved_networks(wifi, find=lambda _: "x") is None
     assert wifi.joined == []

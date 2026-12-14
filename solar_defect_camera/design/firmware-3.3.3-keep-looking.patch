@@ -1,0 +1,66 @@
+diff --git a/solar_defect_camera/solar_defect_camera.ino b/solar_defect_camera/solar_defect_camera.ino
+index 9bab50b..6de2f73 100644
+--- a/solar_defect_camera/solar_defect_camera.ino
++++ b/solar_defect_camera/solar_defect_camera.ino
+@@ -33,9 +33,10 @@ namespace {
+ 
+ constexpr uint16_t CONTROL_PORT = 80;
+ constexpr uint16_t STREAM_PORT = 81;
+-#define FIRMWARE_VERSION "3.3.2-phase6"
++#define FIRMWARE_VERSION "3.3.3-phase6"
+ constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
+ constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
++constexpr uint32_t WIFI_RESCAN_INTERVAL_MS = 5000;  // saved networks known, none visible yet
+ constexpr uint32_t STREAM_LOG_INTERVAL_FRAMES = 30;
+ constexpr framesize_t PREVIEW_FRAME_SIZE = FRAMESIZE_QVGA;
+ constexpr framesize_t CAPTURE_FRAME_SIZE = FRAMESIZE_UXGA;
+@@ -1044,7 +1045,7 @@ bool startSetupPortal() {
+   return true;
+ }
+ 
+-bool connectWiFi() {
++provisioning::SavedNetworks savedNetworks() {
+   provisioning::SavedNetworks saved = provisioning::load();
+   // secrets.h is only a convenience for a developer's own board, and only
+   // until the board has been provisioned or cleared.
+@@ -1052,6 +1053,11 @@ bool connectWiFi() {
+   if (saved.count == 0 && !saved.configured && !fallback.isEmpty() && fallback != "YOUR_WIFI_NAME") {
+     saved.items[saved.count++] = {fallback, String(WIFI_PASSWORD)};
+   }
++  return saved;
++}
++
++bool connectWiFi() {
++  provisioning::SavedNetworks saved = savedNetworks();
+   if (saved.count == 0) {
+     Serial.println("[wifi] No saved networks; going to setup");
+     return false;
+@@ -1343,7 +1349,27 @@ void setup() {
+   renderDisplay();
+ 
+   if (forceSetup) Serial.println("[wifi] Replug sequence detected; opening setup");
+-  if (forceSetup || !connectWiFi()) {
++  bool connected = !forceSetup && connectWiFi();
++  if (!connected && !forceSetup && savedNetworks().count > 0) {
++    // The camera knows a network but cannot see it yet -- typically a phone
++    // hotspot switched on after the camera, or an iPhone hiding its hotspot
++    // until its settings screen is opened. Keep looking rather than falling
++    // into setup mode, so the order things are switched on does not matter.
++    // Three quick replugs still open setup for a brand-new network.
++    setDisplay(DisplayState::WifiFail, "FINDING WIFI", "TURN ON HOTSPOT");
++    renderDisplay();
++    Serial.println("[wifi] No saved network in range; scanning again until one appears");
++    Serial.println("SERIAL_READY");
++    while (!connected) {
++      const uint32_t pausedMs = millis();
++      while (millis() - pausedMs < WIFI_RESCAN_INTERVAL_MS) {
++        handleSerialCommands();  // WIFI_ADD over USB still works while waiting
++        delay(100);
++      }
++      connected = connectWiFi();
++    }
++  }
++  if (!connected) {
+     // No usable network, or the operator asked for setup: raise the access
+     // point instead of sitting on a retry loop nobody can act on.
+     runMode = RunMode::Setup;

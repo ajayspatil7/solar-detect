@@ -109,144 +109,166 @@ def find_camera(host_ip: str | None, remembered: str = "") -> str | None:
     return cam.discover(host_ip, remembered)
 
 
-# ------------------------------------------------------- follow the laptop --
-def follow_laptop_wifi() -> str | None:
-    """Put the camera on whatever Wi-Fi this laptop is using. Windows only."""
+# ------------------------------------------------------- reach the camera --
+# Words that mark a phone hotspot, which is where the camera usually is.
+HOTSPOT_WORDS = ("iphone", "android", "galaxy", "pixel", "hotspot", "redmi",
+                 "oneplus", "vivo", "oppo", "realme", "moto", "nokia")
+MAX_NETWORK_TRIES = 4
+LOOK_MINUTES = 4
+
+
+def windows_wifi():
+    """The Windows Wi-Fi helpers, or None on any other system."""
     if sys.platform != "win32":
         return None
-    import wifi_windows as wifi
+    import wifi_windows
+    return wifi_windows
 
+
+def current_ssid(wifi) -> str | None:
+    try:
+        connection = wifi.current_connection() if wifi else None
+    except Exception:
+        return None
+    return connection.ssid if connection else None
+
+
+def networks_to_try(networks, saved, current: str | None, remembered: str) -> list[str]:
+    """Saved Wi-Fi networks worth switching to in search of the camera, most
+    likely first: the one the camera was last found on, then phone hotspots,
+    then the rest by signal. Networks the camera cannot join are skipped."""
+    saved = set(saved)
+    usable = [n for n in networks
+              if n.ssid in saved and n.ssid != current and not n.is_enterprise
+              and (n.has_2ghz or not n.channels)]
+    usable.sort(key=lambda n: (n.ssid != remembered,
+                               not any(w in n.ssid.lower() for w in HOTSPOT_WORDS),
+                               -n.signal))
+    names = [n.ssid for n in usable]
+    # An iPhone can leave its hotspot out of the list yet still accept a join.
+    if remembered and remembered in saved and remembered != current and remembered not in names:
+        names.insert(0, remembered)
+    return names[:MAX_NETWORK_TRIES]
+
+
+def wait_for_address(previous: str | None, seconds: float = 12.0) -> str | None:
+    """This laptop's address once it has one on the newly joined network."""
+    deadline = time.time() + seconds
+    address = lan_address()
+    while time.time() < deadline and (address is None or address == previous):
+        time.sleep(1)
+        address = lan_address()
+    return address
+
+
+def search_saved_networks(wifi, remembered: str = "", find=None) -> str | None:
+    """Switch this laptop between its saved Wi-Fi networks until the camera
+    answers. Puts the laptop back where it was if the camera is on none."""
+    find = find or (lambda before: find_camera(wait_for_address(before)))
+    try:
+        current = wifi.current_connection()
+        names = networks_to_try(wifi.visible_networks(), wifi.saved_profiles(),
+                                current.ssid if current else None, remembered)
+    except Exception:
+        return None
+    if not names:
+        return None
+    original = current.ssid if current else None
+    interface = current.interface if current else "Wi-Fi"
+    print("  Not on this Wi-Fi. Trying the other Wi-Fi networks this laptop knows...")
+    for name in names:
+        print(f"    - {name}")
+        before = lan_address()
+        if not wifi.connect(name, None, interface, 20):
+            continue
+        camera = find(before)
+        if camera:
+            return camera
+    if original:
+        wifi.connect(original, None, interface, 20)  # leave the laptop as we found it
+    return None
+
+
+def hand_over_to_setup_camera(wifi) -> str | None:
+    """The camera is showing SETUP (it powered up before the hotspot was
+    visible, or has never joined this network). Send it this laptop's Wi-Fi
+    so it restarts onto it. Needs no answer from the operator unless Windows
+    will not share the saved password."""
     connection = wifi.current_connection()
-    if connection is None:
-        fail("This laptop is not connected to Wi-Fi. Connect it to the network you "
-             "want the camera on, then start again.")
+    if connection is None or connection.is_enterprise:
         return None
-
-    banner("CONNECT THE CAMERA TO THIS WI-FI")
-    print(f"  This laptop is on : {connection.ssid}")
-    if connection.is_enterprise:
-        fail("This network asks for a username as well as a password (company or "
-             "university Wi-Fi). The camera cannot join that kind of network. Use a "
-             "phone hotspot instead.")
-        return None
-    if connection.is_5ghz:
-        print("\n  Note: the laptop is using this network's 5 GHz band. The camera can")
-        print("  only use 2.4 GHz. Most home routers offer both under one name, so it")
-        print("  will usually still work. A 5 GHz-only network will not.")
-
-    print("\n  Waiting for the camera's setup network (up to 45 seconds)...")
-    print("  If the camera screen does not show SETUP, unplug and replug the camera")
-    print("  three times quickly, about two seconds each time.")
-    if not wifi.setup_network_visible(45):
-        fail("The camera's SOLAR-SETUP network did not appear. Check the camera has "
-             "power, do the three quick replugs, then start again.")
-        return None
-
+    print(f"\n  The camera is in SETUP. Sending it the details of '{connection.ssid}'.")
     password = "" if connection.is_open else wifi.saved_password(connection.profile)
     if password is None:
-        print(f"\n  Windows did not share the saved password for '{connection.ssid}'.")
-        print("  Type it below so the camera can join. It is sent only to the camera,")
-        print("  and nothing appears on screen while you type.")
+        print(f"  Windows did not share the saved password for '{connection.ssid}'.")
+        print("  Type it below so the camera can join. Nothing appears while you type.")
         try:
             password = getpass("  Wi-Fi password: ")
         except (EOFError, KeyboardInterrupt):
             return None
-
-    print(f"\n  This laptop will leave '{connection.ssid}' for about 20 seconds.")
-    try:
-        input("  Press Enter to continue, or close this window to cancel. ")
-    except (EOFError, KeyboardInterrupt):
-        return None
-
+    print("  This laptop leaves the Wi-Fi for about 20 seconds while it does this.")
     if not wifi.hand_over(connection, password):
-        fail("The camera did not receive the network details. Start again, or use a "
-             "phone to join SOLAR-SETUP and open http://192.168.4.1")
+        fail("The camera did not receive the network details.")
         return None
-
-    print("\n  Camera is restarting onto this network. Looking for it (up to 60 seconds)...")
+    print("  Camera is restarting onto this Wi-Fi. Looking for it...")
     deadline = time.time() + 60
     while time.time() < deadline:
-        host_ip = lan_address()
-        camera = find_camera(host_ip) if host_ip else None
+        camera = find_camera(lan_address())
         if camera:
             return camera
         time.sleep(4)
-    fail(f"The camera did not appear on '{connection.ssid}'. If its screen shows SETUP "
-         "again, the password was probably wrong. Start again and re-enter it.")
     return None
 
 
-MENU_SIZE = 9
-
-
-def choose_wifi(wifi=None, ask=input, ask_secret=getpass) -> None:
-    """Let the operator pick the Wi-Fi for this session, so the laptop is on
-    the network the camera will use. Windows only; elsewhere it does nothing."""
-    if wifi is None:
-        if sys.platform != "win32":
-            return
-        import wifi_windows as wifi
-
-    try:
-        current = wifi.current_connection()
-        networks = wifi.visible_networks()[:MENU_SIZE]
-    except Exception:
-        return  # Wi-Fi listing unavailable; carry on with whatever is connected
-
-    banner("WI-FI FOR THIS SESSION")
-    print("  The camera and this laptop must be on the same Wi-Fi.")
-    print(f"  This laptop is on : {current.ssid if current else 'no Wi-Fi'}\n")
-    if not networks:
-        print("  No Wi-Fi networks are visible right now.")
-        return
-    for number, network in enumerate(networks, 1):
-        notes = []
-        if current and network.ssid == current.ssid:
-            notes.append("connected")
-        if network.channels and not network.has_2ghz:
-            notes.append("5 GHz only - the camera cannot use it")
-        if network.is_enterprise:
-            notes.append("needs a username - the camera cannot use it")
-        tail = f"   [{'; '.join(notes)}]" if notes else ""
-        print(f"  {number}. {network.ssid}   (signal {network.signal}%){tail}")
-    print("\n  Using an iPhone hotspot? On the phone open Settings > Personal Hotspot,")
-    print("  turn on Maximize Compatibility, and keep that screen open until the")
-    print("  camera shows READY. Otherwise the iPhone hides the hotspot from it.")
-
-    try:
-        answer = ask("\n  Press Enter to keep this Wi-Fi, or type a number to switch: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        return
-    if not answer:
-        return
-    if not answer.isdigit() or not 1 <= int(answer) <= len(networks):
-        print("  That is not a number from the list; keeping the current Wi-Fi.")
-        return
-    chosen = networks[int(answer) - 1]
-    if current and chosen.ssid == current.ssid:
-        return
-    if chosen.is_enterprise or (chosen.channels and not chosen.has_2ghz):
-        fail(f"The camera cannot join '{chosen.ssid}'. Choose a 2.4 GHz network or a phone "
-             "hotspot with Maximize Compatibility on. Keeping the current Wi-Fi.")
-        return
-
-    password = None  # use what Windows already has saved
-    if chosen.ssid not in wifi.saved_profiles():
-        if chosen.is_open:
-            password = ""
-        else:
-            print(f"\n  Type the password for '{chosen.ssid}'. Nothing appears while you type.")
+def keep_looking(wifi, minutes: float = LOOK_MINUTES) -> str | None:
+    """Give the operator time to sort out the phone without restarting."""
+    banner("WAITING FOR THE CAMERA")
+    print("  Still looking. Meanwhile check that:")
+    print("    - the phone hotspot is ON, with Maximize Compatibility on")
+    print("    - on an iPhone, the Settings > Personal Hotspot screen is OPEN")
+    print("    - this laptop is on that hotspot")
+    print("    - the camera is plugged in and its small screen is lit")
+    print("  If the camera's screen says SETUP, this window sends it the hotspot")
+    print("  details by itself once the laptop is on the hotspot.")
+    print(f"\n  This keeps trying for {minutes:g} minutes. Leave this window open.")
+    deadline = time.time() + minutes * 60
+    while time.time() < deadline:
+        if wifi:
             try:
-                password = ask_secret("  Wi-Fi password: ")
-            except (EOFError, KeyboardInterrupt):
-                return
-    print(f"\n  Connecting this laptop to '{chosen.ssid}'...")
-    interface = current.interface if current else "Wi-Fi"
-    if wifi.connect(chosen.ssid, password, interface):
-        print("  Connected.")
-    else:
-        fail(f"Could not connect to '{chosen.ssid}'. Check the password, or connect from the "
-             "Windows Wi-Fi menu, then start again.")
+                if wifi.setup_network_visible(0):
+                    camera = hand_over_to_setup_camera(wifi)
+                    if camera:
+                        return camera
+            except Exception:
+                pass
+        camera = find_camera(lan_address())
+        if camera:
+            return camera
+        print("  ...still looking")
+        time.sleep(5)
+    return None
+
+
+def locate_camera(remembered_ip: str, remembered_wifi: str) -> str | None:
+    """Every way of reaching the camera, quickest first, with no questions."""
+    wifi = windows_wifi()
+    print("  Looking for the camera...")
+    host_ip = lan_address()
+    camera = find_camera(host_ip, remembered_ip) if host_ip else None
+    if camera:
+        return camera
+    if wifi:
+        try:
+            if wifi.setup_network_visible(0):
+                camera = hand_over_to_setup_camera(wifi)
+                if camera:
+                    return camera
+        except Exception:
+            pass
+        camera = search_saved_networks(wifi, remembered_wifi)
+        if camera:
+            return camera
+    return keep_looking(wifi)
 
 
 def wait_for_backend(seconds: float = 25.0) -> bool:
@@ -286,25 +308,18 @@ def main() -> int:
         input("\n  Press Enter to close. ")
         return 1
 
-    choose_wifi()
-
+    settings = read_env()
+    camera = locate_camera(settings.get("CAMERA_IP", ""), settings.get("CAMERA_WIFI", ""))
     host_ip = lan_address()
     print(f"  Analysis service: running on this computer  ({host_ip or 'no network'}:{PORT})")
-
-    if host_ip is None:
-        fail("This computer is not on a network. Connect to Wi-Fi and restart.")
-        input("\n  Press Enter to close. ")
-        return 1
-
-    print("  Looking for the camera on your Wi-Fi...")
-    camera = find_camera(host_ip, read_env().get("CAMERA_IP", ""))
-    if not camera:
-        camera = follow_laptop_wifi()
-        host_ip = lan_address() or host_ip  # the address can change after reconnecting
     if camera:
         settings = read_env()
-        if settings.get("CAMERA_IP") != camera:
-            settings["CAMERA_IP"] = camera  # remembered so the next run is instant
+        remember = {"CAMERA_IP": camera}
+        ssid = current_ssid(windows_wifi())
+        if ssid:
+            remember["CAMERA_WIFI"] = ssid  # tried first next time
+        if any(settings.get(k) != v for k, v in remember.items()):
+            settings.update(remember)  # remembered so the next run is instant
             write_env(settings)
 
     dashboard = f"http://localhost:{PORT}/"
@@ -314,15 +329,9 @@ def main() -> int:
         print(f"  Camera    : {camera}")
     else:
         banner("CAMERA NOT FOUND")
-        print("  The dashboard will open, but no camera answered on this network.")
-        print("  Check that:")
-        print("    - the camera has power (its small screen is lit)")
-        print("    - its screen shows READY, not SETUP or NO WIFI")
-        print("    - it is on the SAME Wi-Fi as this computer")
-        print("\n  Then press Find camera in the dashboard.")
-        print("\n  To move the camera to this network by hand: unplug and replug it")
-        print("  three times quickly until its screen shows SETUP, join 'SOLAR-SETUP'")
-        print("  from a phone, and open http://192.168.4.1")
+        print("  The dashboard will open anyway. Once the hotspot is on with its")
+        print("  settings screen open, and the camera is plugged in, press")
+        print("  Find camera in the dashboard, or close this window and start again.")
     print(f"  Dashboard : {dashboard}")
     print("\n  Opening the dashboard in your browser...")
     webbrowser.open(dashboard)
